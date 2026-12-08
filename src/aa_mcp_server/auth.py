@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import threading
 import time
 from collections.abc import Iterable
@@ -38,8 +39,19 @@ def _save_config(config: dict) -> None:
     CONFIG_FILE.write_text(json.dumps(config, indent=2))
 
 
+# Account names become directory names: no separators, no leading dot ("..").
+# Dots, "+" and "@" stay allowed for names derived from email addresses.
+_ACCOUNT_RE = re.compile(r"[A-Za-z0-9_+@-][A-Za-z0-9._+@-]{0,63}")
+
+
+def _check_account(account: str) -> str:
+    if not _ACCOUNT_RE.fullmatch(account):
+        raise ValueError(f"Invalid account name {account!r}: use letters, digits and . _ + @ - (max 64, no leading dot)")
+    return account
+
+
 def _account_session_file(account: str) -> Path:
-    return ACCOUNTS_DIR / account / "session.json"
+    return ACCOUNTS_DIR / _check_account(account) / "session.json"
 
 
 def _load_account_session(account: str) -> dict | None:
