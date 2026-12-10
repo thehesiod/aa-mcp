@@ -34,7 +34,13 @@ _apis: dict[str, AAAPI] = {}
 async def _keepalive_loop() -> None:
     while True:
         for account in list_accounts():
-            api = _get_api(account)
+            try:
+                api = _get_api(account)
+            except ValueError as e:
+                # A name saved by an older version that the path check now rejects: skip it so the
+                # other accounts keep renewing.
+                logger.warning("Skipping keepalive for saved account %r: %s", account, e)
+                continue
             if not api._session.is_authenticated:
                 continue
             try:
