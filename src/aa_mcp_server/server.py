@@ -98,7 +98,7 @@ def check_auth_status(account: str = "") -> str:
 
 
 @mcp.tool()
-async def save_session_from_browser(account: str = "default", port: str = "") -> str:
+async def save_session_from_browser(account: str = "", port: str = "") -> str:
     """Pull cookies from a logged-in Chromium (started by aa-auth-browser) and save them.
 
     Workflow:
@@ -107,12 +107,14 @@ async def save_session_from_browser(account: str = "default", port: str = "") ->
       3. Call this tool — it connects to the debug port via CDP and saves all aa.com cookies.
 
     Args:
-        account: Account name to associate with the saved cookies. Default: "default".
+        account: Account name to associate with the saved cookies (optional, uses default —
+                 the same account the other tools read).
         port: Chromium remote-debugging port as a string. Empty/omitted uses the default
               (9224, matches aa-auth-browser). Pass as string to avoid MCP type-coercion
               issues with some clients.
     """
     port_int = int(port) if port else DEFAULT_PORT
+    account = account or get_default_account() or "default"
     info = await extract_session_from_browser_async(account, port=port_int)
     _evict(account)
     return json.dumps(info, indent=2)
@@ -219,8 +221,8 @@ def get_reservation_by_locator(
 
     Args:
         record_locator: 6-character PNR (e.g., "UHJHHT").
-        last_name: Lead passenger last name (e.g., "Mohr").
-        first_name: Lead passenger first name (e.g., "Alexander").
+        last_name: Lead passenger last name (e.g., "Smith").
+        first_name: Lead passenger first name (e.g., "Jane").
         account: Account name (optional, uses default).
     """
     return json.dumps(

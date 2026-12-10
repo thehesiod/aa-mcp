@@ -29,6 +29,9 @@ src/aa_mcp_server/
 ### Multi-account
 
 - Sessions: `~/.aa-mcp/accounts/<name>/session.json` per account.
+- `session.json` and `config.json` are written owner-only (0600) through a temp file (`_write_private`). `AASession` re-reads `session.json` when its mtime changes, so a session saved by `--extract-session` or another server process is picked up without a restart; `update_cookies` won't overwrite a session saved mid-request.
+- `save_session_from_browser` with no `account` saves to the default account — the one the other tools read.
+- Cookie filter: `_is_aa_domain` accepts aa.com and its subdomains only (not ncaa.com).
 - Chromium profiles: `~/.aa-mcp/chrome-profiles/<name>/` (separate so cookies don't collide).
 - Config (default account + account list) at `~/.aa-mcp/config.json`.
 - Every MCP tool takes an optional `account` parameter. Omit to use default.

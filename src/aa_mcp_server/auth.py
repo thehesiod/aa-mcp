@@ -3,7 +3,9 @@
 import asyncio
 import json
 import logging
+import os
 import re
+import tempfile
 import threading
 import time
 from collections.abc import Iterable
@@ -22,7 +24,27 @@ BASE_DIR = Path.home() / ".aa-mcp"
 ACCOUNTS_DIR = BASE_DIR / "accounts"
 CONFIG_FILE = BASE_DIR / "config.json"
 
-AA_COOKIE_DOMAINS = (".aa.com", "www.aa.com", "aa.com", ".login.aa.com", "login.aa.com")
+AA_COOKIE_DOMAIN = "aa.com"
+
+
+def _is_aa_domain(domain: str) -> bool:
+    """aa.com or a subdomain of it — not look-alikes such as ncaa.com."""
+    host = domain.lstrip(".").lower()
+    return host == AA_COOKIE_DOMAIN or host.endswith("." + AA_COOKIE_DOMAIN)
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Write `text` readable by the owner only, replacing `path` atomically."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _load_config() -> dict:
@@ -35,8 +57,7 @@ def _load_config() -> dict:
 
 
 def _save_config(config: dict) -> None:
-    BASE_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_FILE.write_text(json.dumps(config, indent=2))
+    _write_private(CONFIG_FILE, json.dumps(config, indent=2))
 
 
 # Account names become directory names: no separators, no leading dot ("..").
@@ -65,9 +86,7 @@ def _load_account_session(account: str) -> dict | None:
 
 
 def _save_account_session(account: str, data: dict) -> None:
-    path = _account_session_file(account)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2))
+    _write_private(_account_session_file(account), json.dumps(data, indent=2))
 
 
 def _decode_access_token(token: str) -> dict | None:
@@ -128,7 +147,7 @@ async def extract_session_from_browser_async(account: str, port: int = 9224) -> 
     cookies = await _cdp_get_all_cookies(port)
     aa_cookies = [
         c for c in cookies
-        if any(c.get("domain", "").endswith(d.lstrip(".")) for d in AA_COOKIE_DOMAINS)
+        if _is_aa_domain(c.get("domain", ""))
     ]
     if not aa_cookies:
         raise RuntimeError(
@@ -186,6 +205,9 @@ class AASession:
             account = get_default_account() or "default"
         self._account = account
         self._session: dict | None = None
+        # mtime of session.json when last read or written by this process. Another process
+        # (the --extract-session CLI, or a second server) replacing the file changes it.
+        self._mtime_ns: int | None = None
         # Tool calls run on worker threads and the keepalive task renews concurrently.
         self._lock = threading.Lock()
         self._load()
@@ -194,10 +216,23 @@ class AASession:
     def account(self) -> str:
         return self._account
 
+    def _file_mtime_ns(self) -> int | None:
+        try:
+            return _account_session_file(self._account).stat().st_mtime_ns
+        except FileNotFoundError:
+            return None
+
     def _load(self) -> None:
+        self._mtime_ns = self._file_mtime_ns()
         self._session = _load_account_session(self._account)
         if self._session:
             logger.info("Loaded session for account '%s'", self._account)
+
+    def _refresh_if_changed(self) -> None:
+        """Pick up a session.json written by another process since we last read it."""
+        if self._file_mtime_ns() != self._mtime_ns:
+            with self._lock:
+                self._load()
 
     def reload(self) -> None:
         """Re-read from disk — call after a fresh extract_session_from_browser."""
@@ -205,9 +240,11 @@ class AASession:
 
     @property
     def is_authenticated(self) -> bool:
+        self._refresh_if_changed()
         return self._session is not None and bool(self._session.get("cookies"))
 
     def cookies_dict(self) -> dict[str, str]:
+        self._refresh_if_changed()
         if not self._session:
             raise RuntimeError(
                 f"Account '{self._account}' has no saved session. "
@@ -236,6 +273,11 @@ class AASession:
         """
         assert self._session, f"Account '{self._account}' has no saved session"
         with self._lock:
+            if self._file_mtime_ns() != self._mtime_ns:
+                # A fresh session was saved by another process mid-request: keep it rather than
+                # overwrite it with cookies rotated on the old one.
+                self._load()
+                return
             cookies = self._session["cookies"]
             by_name = {c["name"]: c for c in cookies}
             changed = False
@@ -248,6 +290,7 @@ class AASession:
                     changed = True
             if changed:
                 _save_account_session(self._account, self._session)
+                self._mtime_ns = self._file_mtime_ns()
 
     def check_status(self) -> dict:
         info: dict = {
